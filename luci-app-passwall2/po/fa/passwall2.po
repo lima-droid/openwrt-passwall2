@@ -2484,6 +2484,9 @@ msgstr "گزینه‌های به‌روزرسانی"
 msgid "MASQUE Path"
 msgstr "مسیر MASQUE"
 
+msgid "MASQUE XMUX connections"
+msgstr "تعداد اتصال‌های MASQUE XMUX"
+
 msgid "Custom HTTP Headers"
 msgstr "سرآیندهای سفارشی HTTP"
 

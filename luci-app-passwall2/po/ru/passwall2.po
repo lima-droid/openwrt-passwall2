@@ -2486,6 +2486,9 @@ msgstr "Параметры обновления"
 msgid "MASQUE Path"
 msgstr "Путь MASQUE"
 
+msgid "MASQUE XMUX connections"
+msgstr "Количество соединений MASQUE XMUX"
+
 msgid "Custom HTTP Headers"
 msgstr "Пользовательские HTTP-заголовки"
 
