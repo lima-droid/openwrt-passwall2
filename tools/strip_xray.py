@@ -1056,10 +1056,15 @@ def rules_fork_ui(tree):
         "\n",
         "",
     )
-    tree.sub(
+    # Upstream switched gh_proxy_url from a fixed ListValue to a free-text Value
+    # (2026-12: "support custom GitHub proxy URLs"). Match the option line by its
+    # key instead of by class/description text, so further upstream renames keep
+    # syncing; only the extra description sentence is dropped.
+    tree.resub(
         APP_UPDATE_LUA,
-        'o = s:option(ListValue, "gh_proxy_url", translate("GitHub Proxy"), translate("Use GitHub instead of proxy nodes for component updates."))',
-        'o = s:option(ListValue, "gh_proxy_url", translate("GitHub Proxy"))',
+        r'^o = s:option\([^,\n]+, "gh_proxy_url", translate\("GitHub Proxy"\)[^\n]*$',
+        'o = s:option(Value, "gh_proxy_url", translate("GitHub Proxy"))',
+        flags=re.MULTILINE,
     )
 
     # 3. component rows first (Geoview, Sing-Box), Passwall2 last, buttons aligned
