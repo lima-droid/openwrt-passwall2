@@ -6,8 +6,10 @@ name: Sync upstream
 
 on:
   schedule:
-    # every 6 hours, so upstream commits show up the same day
-    - cron: "17 3,9,15,21 * * *"
+    # every 2 hours: GitHub may delay or skip a scheduled run, so a tighter
+    # cadence keeps the worst-case lag short without overlapping (concurrency
+    # below keeps only one sync at a time)
+    - cron: "17 */2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -83,14 +85,35 @@ jobs:
           git push
           echo "changed=true" >> "$GITHUB_OUTPUT"
 
-      - name: Trigger a package build for the new upstream version
-        if: steps.commit.outputs.changed == 'true'
+      - name: Ensure this commit has a package build
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Rebuild even when upstream changed code without bumping its package version.
+          # A changed tree was pushed above and needs a build. A tree that did
+          # not change can still sit on a manual fix commit that was never
+          # built, which leaves the release assets stale; compare the newest
+          # build against HEAD and rebuild when they differ or it did not pass.
+          head=$(git rev-parse HEAD)
+          last=$(gh run list --workflow "Auto compile with openwrt sdk" --limit 1 \
+                   --json headSha,status,conclusion --jq '.[0]' || true)
+          last_sha=$(printf '%s' "$last" | jq -r '.headSha // empty')
+          last_status=$(printf '%s' "$last" | jq -r '.status // empty')
+          last_conclusion=$(printf '%s' "$last" | jq -r '.conclusion // empty')
+
+          if [ "$last_sha" = "$head" ] && [ "$last_status" != "completed" ]; then
+            echo "a build for $head is already $last_status"
+            exit 0
+          fi
+          if [ "$last_status" = "completed" ] && [ "$last_conclusion" = "success" ] \
+             && [ -n "$last_sha" ] && git cat-file -e "${last_sha}^{commit}" 2>/dev/null \
+             && git diff --quiet "$last_sha" "$head" -- . \
+                  ':(exclude).github' ':(exclude)tools' ':(exclude)install.sh' \
+                  ':(exclude)AGENTS.md' ':(exclude)FORK-NOTES.md'; then
+            echo "HEAD $head is built and the package tree is unchanged since $last_sha"
+            exit 0
+          fi
+          echo "dispatching build for $head (latest run: $last_sha $last_status/${last_conclusion:-none})"
           gh workflow run "Auto compile with openwrt sdk" --ref main -f force=true
-          echo "build dispatched for ${UPSTREAM_SHA:0:10}"
 
       - name: Open an issue when the sync breaks
         if: failure()
