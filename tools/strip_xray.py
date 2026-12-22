@@ -894,7 +894,6 @@ CSS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui", "app_v
 # upstream's three rules for the version rows; replaced wholesale by tools/ui/app_version.css
 CSS_OLD = (
     "\t#app_version > .cbi-value {\n"
-    "\t\tdisplay: flex;\n"
     "\t\tflex-wrap: wrap;\n"
     "\t\talign-items: center;\n"
     "\t\tmargin-top: 0;\n"
@@ -1173,6 +1172,71 @@ def drop_xray_locals(tree):
             tree.applied.append("drop_xray_locals %s (%d)" % (rel, len(lines) - len(kept)))
 
 
+
+GH_HTML_FALLBACK_LUA = r"""
+function gh_release_html_fallback(url)
+	local owner, repo = url:match("api%.github%.com/repos/([^/]+)/([^/]+)/releases/latest")
+	if not owner or not repo then return nil end
+	local gh_base = "https://github.com/" .. owner .. "/" .. repo
+	local rc, final = curl_base(gh_base .. "/releases/latest", nil, { "-skL", "--connect-timeout 5", "--max-time 30", "-o /dev/null", "-w '%{url_effective}'" })
+	if rc ~= 0 or not final then return nil end
+	local tag = final:match("/releases/tag/([^/?#]+)")
+	if not tag then return nil end
+	local rc2, html = curl_base(gh_base .. "/releases/expanded_assets/" .. tag, nil, { "-skL", "--connect-timeout 5", "--max-time 60" })
+	if rc2 ~= 0 or not html or html == "" then return nil end
+	local assets = {}
+	local prefix = "/" .. owner .. "/" .. repo .. "/releases/download/" .. tag .. "/"
+	local start = 1
+	while true do
+		local s = html:find('href="' .. prefix, start, true)
+		if not s then break end
+		local ns = s + 6 + #prefix
+		local e = html:find('"', ns, true)
+		if not e then break end
+		local name = html:sub(ns, e - 1)
+		local nxt = html:find('href="' .. prefix, e + 1, true) or (#html + 1)
+		local digest = html:sub(e, nxt):match("sha256:%x+")
+		assets[#assets + 1] = { name = name, browser_download_url = gh_base .. "/releases/download/" .. tag .. "/" .. name, digest = digest }
+		start = nxt
+	end
+	if #assets == 0 then return nil end
+	return { tag_name = tag, html_url = gh_base .. "/releases/tag/" .. tag, assets = assets }
+end
+"""
+
+
+def rules_github_html_fallback(tree):
+    # The anonymous GitHub API is rate limited (60/h per IP). When the API call
+    # fails, fall back to the release redirect + expanded_assets HTML, which
+    # carries the same tag, asset URLs and sha256 digests without touching
+    # api.github.com.
+    tree.sub(API, "function get_api_json(url)\n", GH_HTML_FALLBACK_LUA.strip("\n") + "\n\nfunction get_api_json(url)\n")
+    old = (
+        '\tif return_code ~= 0 or content == "" then return {} end\n'
+        '\treturn jsonc.parse(content) or {}\n'
+        "end"
+    )
+    new = (
+        '\tif return_code ~= 0 or content == "" then\n'
+        "\t\treturn gh_release_html_fallback(url) or {}\n"
+        "\tend\n"
+        "\tlocal parsed = jsonc.parse(content) or {}\n"
+        '\tif type(parsed) == "table" and parsed.tag_name == nil then\n'
+        "\t\treturn gh_release_html_fallback(url) or parsed\n"
+        "\tend\n"
+        "\treturn parsed\n"
+        "end"
+    )
+    tree.sub(API, old, new)
+    # this fork ships only the zh-cn language pack; do not require the
+    # fa/ru/zh-tw assets when checking the PassWall2 self update
+    tree.sub(
+        API,
+        'for _, code in ipairs({"fa", "ru", "zh-cn", "zh-tw"}) do',
+        'for _, code in ipairs({"zh-cn"}) do',
+    )
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: strip_xray.py <repo-root>", file=sys.stderr)
@@ -1187,6 +1251,7 @@ def main():
     rules_html(tree)
     rules_singbox_masque(tree)
     rules_api(tree)
+    rules_github_html_fallback(tree)
     rules_strings(tree)
     rules_app_sh(tree)
     rules_network_routes(tree)
