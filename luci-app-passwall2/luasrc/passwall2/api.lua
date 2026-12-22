@@ -1287,6 +1287,35 @@ local default_file_tree = {
 	riscv64 = "riscv64"
 }
 
+function gh_release_html_fallback(url)
+	local owner, repo = url:match("api%.github%.com/repos/([^/]+)/([^/]+)/releases/latest")
+	if not owner or not repo then return nil end
+	local gh_base = "https://github.com/" .. owner .. "/" .. repo
+	local rc, final = curl_base(gh_base .. "/releases/latest", nil, { "-skL", "--connect-timeout 5", "--max-time 30", "-o /dev/null", "-w '%{url_effective}'" })
+	if rc ~= 0 or not final then return nil end
+	local tag = final:match("/releases/tag/([^/?#]+)")
+	if not tag then return nil end
+	local rc2, html = curl_base(gh_base .. "/releases/expanded_assets/" .. tag, nil, { "-skL", "--connect-timeout 5", "--max-time 60" })
+	if rc2 ~= 0 or not html or html == "" then return nil end
+	local assets = {}
+	local prefix = "/" .. owner .. "/" .. repo .. "/releases/download/" .. tag .. "/"
+	local start = 1
+	while true do
+		local s = html:find('href="' .. prefix, start, true)
+		if not s then break end
+		local ns = s + 6 + #prefix
+		local e = html:find('"', ns, true)
+		if not e then break end
+		local name = html:sub(ns, e - 1)
+		local nxt = html:find('href="' .. prefix, e + 1, true) or (#html + 1)
+		local digest = html:sub(e, nxt):match("sha256:%x+")
+		assets[#assets + 1] = { name = name, browser_download_url = gh_base .. "/releases/download/" .. tag .. "/" .. name, digest = digest }
+		start = nxt
+	end
+	if #assets == 0 then return nil end
+	return { tag_name = tag, html_url = gh_base .. "/releases/tag/" .. tag, assets = assets }
+end
+
 function get_api_json(url)
 	local gh_proxy = uci_get_c("@global_app[0]", "gh_proxy_url") or ""
 	local return_code, content
@@ -1297,8 +1326,14 @@ function get_api_json(url)
 	else
 		return_code, content = curl_auto(url, nil, curl_args)
 	end
-	if return_code ~= 0 or content == "" then return {} end
-	return jsonc.parse(content) or {}
+	if return_code ~= 0 or content == "" then
+		return gh_release_html_fallback(url) or {}
+	end
+	local parsed = jsonc.parse(content) or {}
+	if type(parsed) == "table" and parsed.tag_name == nil then
+		return gh_release_html_fallback(url) or parsed
+	end
+	return parsed
 end
 
 local function check_path(app_name)
@@ -1668,7 +1703,7 @@ local function self_update_languages()
 	if current:match("^fa%-") then current = "fa" end
 	if current:match("^ru%-") then current = "ru" end
 	local languages = {}
-	for _, code in ipairs({"fa", "ru", "zh-cn", "zh-tw"}) do
+	for _, code in ipairs({"zh-cn"}) do
 		if current == code or is_install("luci-i18n-" .. appname .. "-" .. code) then languages[#languages + 1] = code end
 	end
 	return languages
