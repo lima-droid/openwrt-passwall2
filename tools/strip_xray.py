@@ -446,6 +446,7 @@ DELETE_FILES = [
     APP + "/luasrc/model/cbi/passwall2/client/type/2_xray.lua",
     APP + "/luasrc/model/cbi/passwall2/server/type/2_xray.lua",
     APP + "/luasrc/passwall2/util_xray.lua",
+    APP + "/root/usr/share/passwall2/xray_json.lua",
 ]
 
 LUA_FILES = [
@@ -949,7 +950,7 @@ LOOP_LABEL_NEW = (
 )
 PW_LABEL_OLD = (
     '\t<label class="cbi-value-title">Passwall2 <%:Version%>\n'
-    '\t\t<span class="app-version-sub"><%=api.get_version()%></span>\n'
+    '\t\t<span class="app-version-sub"><span class="com_version" key="<%=api.appname%>"><%=translate("Null")%></span></span>\n'
     "\t</label>\n"
     '\t<div class="cbi-value-field">\n'
     '\t\t<div class="app-update-actions">\n'
@@ -958,7 +959,7 @@ PW_LABEL_NEW = (
     '\t<label class="cbi-value-title">Passwall2 <%:Version%></label>\n'
     '\t<div class="cbi-value-field">\n'
     '\t\t<div class="app-update-actions">\n'
-    '\t\t\t<span class="app-version-sub">【 <%=api.get_version()%> 】</span>\n'
+    '\t\t\t<span class="app-version-sub">【 <span class="com_version" key="<%=api.appname%>"><%=translate("Null")%></span> 】</span>\n'
 )
 
 BOX_JS = (
@@ -1152,6 +1153,60 @@ def rules_singbox_masque(tree):
     )
 
 
+def rules_xray_json_import(tree):
+    """2027-01 upstream: Xray JSON subscription import.
+
+    The fork has no Xray core, so drop the whole JSON import path: the new
+    helper file, the parser/document probe in subscribe.lua, the parse_link
+    branch and the api.lua helper that only exists for Xray custom config.
+    The ordinary YAML/URI subscription path goes back to parseClashNode.
+    """
+    # parse_xray_json + is_xray_json_document + prepare_subscription wrapper
+    tree.resub(
+        SUB,
+        r"\nlocal function parse_xray_json\(raw\)\n.*?\nlocal function parse_link\(raw, add_mode, group, sub_cfg\)",
+        "\nlocal function parse_link(raw, add_mode, group, sub_cfg)",
+        flags=re.S,
+    )
+    # parse_link: drop the JSON branch, keep the SSD branch as the first if
+    tree.resub(
+        SUB,
+        r'\t\tif raw:match\("\^%s\*\[%\[\{\]"\) then\n.*?\n\t\telseif raw:find\(\'ssd://\'\) then\n',
+        "\t\tif raw:find('ssd://') then\n",
+        flags=re.S,
+    )
+    # call sites go back to the pre-JSON code
+    tree.sub(
+        SUB,
+        "raw_data, resolver = prepare_subscription(raw_data, remark, auto_dns)",
+        "raw_data, resolver = parseClashNode(raw_data, remark, auto_dns)",
+    )
+    tree.sub(
+        SUB,
+        "raw = prepare_subscription(raw, arg[2])",
+        "raw = parseClashNode(raw, arg[2])",
+    )
+    # api.lua: helper exists only for the Xray JSON import
+    tree.resub(
+        API,
+        r"function is_xray_custom_config\(value\)\n.*?\nend\n\nfunction get_valid_nodes\(\)",
+        "function get_valid_nodes()",
+        flags=re.S,
+    )
+    # node_list JS: Xray custom config rows are no longer a thing
+    tree.sub(
+        NODE_LIST_HTM,
+        'if ((o["address"] && o["port"]) || (o.type == "Xray" && o.protocol == "_custom")) {',
+        'if (o["address"] && o["port"]) {',
+    )
+    # shunt rule help text: drop the Xray ext list hint line
+    tree.drop_lines(
+        APP + "/luasrc/model/cbi/passwall2/client/shunt_rules.lua",
+        r"ext:iran\.dat:all",
+        1,
+    )
+
+
 def drop_xray_locals(tree):
     """Drop `local xray_* = ...` / `var xray_* = ...` assignments.
 
@@ -1250,6 +1305,7 @@ def main():
     rules_lua(tree)
     rules_html(tree)
     rules_singbox_masque(tree)
+    rules_xray_json_import(tree)
     rules_api(tree)
     rules_github_html_fallback(tree)
     rules_strings(tree)
