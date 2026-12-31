@@ -102,6 +102,7 @@ function index()
 	--[[Components update]]
 	entry({"admin", "services", appname, "check_" .. appname}, call("app_check")).leaf = true
 	entry({"admin", "services", appname, "update_" .. appname}, call("app_update")).leaf = true
+	entry({"admin", "services", appname, "version_" .. appname}, call("app_version")).leaf = true
 	local coms = require "luci.passwall2.com"
 	local com
 	for _, com in ipairs(coms.order) do
@@ -390,6 +391,12 @@ function add_node()
 		uci_set(uid, "group", group)
 	end
 
+	-- Create the node with its group, but leave the core unset until the editor saves it.
+	if redirect == "1" then
+		uci_save()
+		return http.redirect(api.url("node_config", uid))
+	end
+
 	if api.finded_com("sing-box") then
 		uci_set(uid, "type", "sing-box")
 	elseif api.is_finded("sslocal") then
@@ -398,13 +405,8 @@ function add_node()
 		uci_set(uid, "type", "SSR")
 	end
 
-	if redirect == "1" then
-		uci_save()
-		http.redirect(api.url("node_config", uid))
-	else
-		uci_save(true, true)
-		http_write_json({result = uid})
-	end
+	uci_save(true, true)
+	http_write_json({result = uid})
 end
 
 function set_node()
@@ -747,6 +749,10 @@ function com_update(comname)
 	end
 
 	http_write_json(json)
+end
+
+function app_version()
+	http_write_json_ok(api.get_version())
 end
 
 function com_version(comname)

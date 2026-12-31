@@ -17,7 +17,6 @@ jsonc = require "luci.jsonc"
 i18n = require "luci.i18n"
 
 curl_args = { "-skfL", "--connect-timeout 3", "--retry 3", "-H 'Accept: */*'" }
-command_timeout = 300
 DIRECT_GID = 9912
 OPENWRT_ARCH = nil
 DISTRIB_ARCH = nil
@@ -37,11 +36,19 @@ if lang == "auto" then
 end
 if lang == "auto" then
 	lang = i18n.default
+	for k in util.kspairs(uci:get_all("luci", "languages") or {}) do
+		if k:sub(1, 1) ~= "." and k ~= "en" then
+			lang = k
+			break
+		end
+	end
 end
 i18n.setlanguage(lang)
 
 function echolog(...)
 	local result = table.concat({...}, " ")
+	-- Subscription URLs may contain credentials in the path or query.
+	result = result:gsub("[Hh][Tt][Tt][Pp][Ss]?://%S+", "[URL]")
 	local f, err = io.open(LOG_FILE, "a")
 	if f and err == nil then
 		f:write(result .. "\n")
@@ -670,10 +677,11 @@ function get_node_name(node_id)
 	end
 	if e then
 		if e.type and e.remarks then
-			if e.protocol and (e.protocol == "_balancing" or e.protocol == "_shunt" or e.protocol == "_iface") then
+			if e.protocol and (e.protocol == "_balancing" or e.protocol == "_shunt" or e.protocol == "_iface" or e.protocol == "_custom") then
 				local type_name = e.type
 				if e.type == "sing-box" then type_name = "Sing-Box" end
-				local remark = "%s：[%s] " % {type_name .. " " .. i18n.translatef(e.protocol), e.remarks}
+				local protocol = e.protocol == "_custom" and "JSON" or i18n.translatef(e.protocol)
+				local remark = "%s：[%s] " % {type_name .. " " .. protocol, e.remarks}
 				return remark
 			end
 		end
@@ -691,6 +699,9 @@ function get_valid_nodes()
 		if e.type and e.remarks then
 			local type_name = e.type
 			if e.type == "sing-box" then type_name = "Sing-Box" end
+			if e.protocol == "_custom" then
+				return
+			end
 			if e.protocol and (e.protocol == "_balancing" or e.protocol == "_shunt" or e.protocol == "_iface" or e.protocol == "_urltest") then
 				e["remark"] = trim("%s：[%s]" % {type_name .. " " .. i18n.translatef(e.protocol), e.remarks})
 				e["node_type"] = "special"
@@ -754,7 +765,7 @@ function get_valid_nodes()
 	return nodes
 end
 
-function get_node_list()
+function get_node_list(valid_nodes)
 	local node_list = {
 		socks_list = {},
 		normal_list = {},
@@ -768,8 +779,8 @@ function get_node_list()
 			}
 		end
 	end)
-	for k, e in ipairs(get_valid_nodes()) do
-		if e.node_type == "normal" then
+	for k, e in ipairs(valid_nodes or get_valid_nodes()) do
+		if e.node_type == "normal" and e.protocol ~= "_custom" then
 			node_list.normal_list[#node_list.normal_list + 1] = {
 				id = e[".name"],
 				remark = e["remark"],
@@ -822,6 +833,8 @@ function get_node_remarks(n)
 					protocol = "AnyTLS"
 				elseif protocol == "ssh" then
 					protocol = "SSH"
+				elseif protocol == "_custom" then
+					protocol = "JSON"
 				else
 					protocol = protocol:gsub("^%l",string.upper)
 				end
@@ -918,20 +931,15 @@ function get_transparent_proxy_support()
 		return modules:find("\n" .. name .. " ", 1, true) ~= nil
 	end
 
-	local function detect_backends(available)
-		local nft = available("nft_redir", "NFT_REDIR") and available("nft_tproxy", "NFT_TPROXY")
-		local iptables = available("xt_REDIRECT", "NETFILTER_XT_TARGET_REDIRECT") and available("xt_TPROXY", "NETFILTER_XT_TARGET_TPROXY")
-		return nft, iptables
-	end
-
-	local nft, iptables = detect_backends(loaded)
-	local has_tproxy = nft or iptables
-	-- Preserve IPv6 option visibility when the loaded modules satisfy the old checks.
-	if has_tproxy and (loaded("ip6table_mangle") or loaded("nft_tproxy")) then
+	local nft = loaded("nft_redir") and loaded("nft_tproxy")
+	local ipt = loaded("xt_REDIRECT") and loaded("xt_TPROXY")
+	if (nft or ipt) and (loaded("ip6table_mangle") or loaded("nft_tproxy")) then
 		return true, true
 	end
+
+	-- Keep both options visible when built-in kernel support cannot be verified.
 	if not fs.access("/proc/config.gz") then
-		return has_tproxy, false
+		return true, true
 	end
 
 	local config = "\n" .. (sys.exec("zcat /proc/config.gz 2>/dev/null") or "") .. "\n"
@@ -939,10 +947,14 @@ function get_transparent_proxy_support()
 		return loaded(module_name) or config:find("\nCONFIG_" .. config_name .. "=y\n", 1, true) ~= nil
 	end
 
-	nft, iptables = detect_backends(available)
-	local has_ipv6 = (nft and (loaded("nft_tproxy") or available("nf_tproxy_ipv6", "NF_TPROXY_IPV6"))) or (iptables and available("ip6table_mangle", "IP6_NF_MANGLE"))
+	nft = nft or (available("nft_redir", "NFT_REDIR") and available("nft_tproxy", "NFT_TPROXY"))
+	ipt = ipt or (available("xt_REDIRECT", "NETFILTER_XT_TARGET_REDIRECT")
+		and available("xt_TPROXY", "NETFILTER_XT_TARGET_TPROXY"))
 
-	return nft or iptables, has_ipv6
+	local has_ipv6 = (nft and (loaded("nft_tproxy") or available("nf_tproxy_ipv6", "NF_TPROXY_IPV6")))
+		or (ipt and available("ip6table_mangle", "IP6_NF_MANGLE"))
+
+	return nft or ipt, has_ipv6
 end
 
 function clone(org)
@@ -1628,17 +1640,9 @@ function to_move(app_name,file)
 		end
 	end
 
-	local flag = sys.call('busybox pgrep -af "passwall2/.*'.. app_name ..'" >/dev/null')
-	if flag == 0 then
-		sys.call("/etc/init.d/passwall2 stop")
-	end
-
-	result = exec("/bin/mv", { "-f", bin_path, app_path }, nil, command_timeout) == 0
-
+	result = sys.call(string.format("/etc/init.d/passwall2 update_core %s %s %s >/dev/null 2>&1",
+		util.shellquote(app_name), util.shellquote(bin_path), util.shellquote(app_path))) == 0
 	sys.call(cmd_rm_tmp)
-	if flag == 0 then
-		sys.call("/etc/init.d/passwall2 restart >/dev/null 2>&1 &")
-	end
 
 	if not result or not fs.access(app_path) then
 		return {
@@ -1656,7 +1660,7 @@ function get_version()
 	if version == "" then
 		version = trim(sys.exec("opkg list-installed luci-app-passwall2 2>/dev/null | awk '{print $3}'") or "")
 		if version == "" then
-			version = trim(sys.exec("apk list luci-app-passwall2 2>/dev/null | awk '/installed/ {print $1}' | cut -d'-' -f4-") or "")
+			version = trim(sys.exec("apk --no-network list --installed luci-app-passwall2 2>/dev/null | awk '{print $1}' | cut -d'-' -f4-") or "")
 		end
 		if version ~= "" then
 			fs.mkdirr(CACHE_PATH)
@@ -1932,6 +1936,50 @@ function set_default_cbi()
 	end
 end
 
+-- Override cfgvalue only for GET previews. On POST, CBI must compare submitted values with UCI.
+function cbi_preview(option, key, choices)
+	local http = require "luci.http"
+	local section = option.section.section
+	if http.getenv("REQUEST_METHOD") ~= "GET" or http.formvalue("cbi.submit") then
+		return option:formvalue(section) or option:cfgvalue(section)
+	end
+	local value = http.formvalue("pw_" .. key)
+	if type(value) == "string" and (not choices or choices[value]) then
+		option.cfgvalue = function() return value end
+		return value, true
+	end
+	return option:cfgvalue(section)
+end
+
+function cbi_preview_node(s, nodes)
+	local choices = {}
+	for _, node in ipairs(nodes) do
+		if node.protocol == "_shunt" then choices[node.id] = true end
+	end
+	local id, preview = cbi_preview(s.fields.node, "node", choices)
+	if preview and s.fields.mode then
+		-- Keep the ACL in per-node proxy mode so the shunt tab remains visible.
+		s.fields.mode.cfgvalue = function() return "1" end
+	end
+	return id
+end
+
+function cbi_preview_protocol(s, parent)
+	local option = s.fields.protocol
+	local choices = {}
+	for _, key in ipairs(option.keylist) do choices[key] = true end
+	local protocol, preview = cbi_preview(option, "protocol", choices)
+	-- Use the new core's default protocol unless the preview specifies one.
+	if not preview and require("luci.http").getenv("REQUEST_METHOD") == "GET"
+		and parent.val.type ~= s.map:get(s.section, "type") then
+		protocol = option.default or option.keylist[1]
+		option.cfgvalue = function() return protocol end
+	end
+	if not choices[protocol] then protocol = option.keylist[1] end
+	parent.val.protocol = protocol
+	return protocol
+end
+
 function set_type_cbi(s)
 	local cbi = require "luci.cbi"
 	local s1 = s.parent
@@ -2025,6 +2073,16 @@ function set_type_cbi(s)
 end
 
 function type_cbi_section(s, s2)
+	if not s2.fields.protocol then
+		local type_option = s.fields.type
+		local write_type = type_option.write
+		function type_option.write(self, section, value)
+			if value == s2.type_name then
+				self.map:del(section, "protocol")
+			end
+			return write_type(self, section, value)
+		end
+	end
 	for i, v in ipairs(s2.children) do
 		local o = s2.children[i]
 		o.section = s
@@ -2151,7 +2209,7 @@ local normal_nodes = {}
 function get_batch_nodes(node)
 	if #normal_nodes == 0 then
 		for k, e in ipairs(get_valid_nodes()) do
-			if e.node_type == "normal" and (not e.chain_proxy or e.chain_proxy == "") then
+			if e.node_type == "normal" and e.protocol ~= "_custom" and (not e.chain_proxy or e.chain_proxy == "") then
 				normal_nodes[#normal_nodes + 1] = {
 					id = e[".name"],
 					remarks = e["remarks"],
@@ -2234,7 +2292,8 @@ function fetch_cert_sha256(host, port, sni, timeout)
 		"| sha256sum 2>/dev/null",
 		timeout, host, port, sni
 	)
-	local out = trim(sys.exec(cmd))
+	local _, result = exec_call_as_gid(cmd, DIRECT_GID)
+	local out = trim(result or "")
 	local fp = out:match("^([0-9a-fA-F]+)")
 	if not fp or fp:lower():match("^e3b0c44298fc1c149afbf4c8996fb924") then
 		return ""

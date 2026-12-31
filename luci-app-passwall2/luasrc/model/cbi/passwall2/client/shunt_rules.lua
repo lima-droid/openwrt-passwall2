@@ -191,8 +191,8 @@ domain_list.validate = function(self, value)
 			tmp_host = host:gsub("full:", "")
 		elseif host:find("geosite:") and host:find("geosite:") == 1 then
 			flag = 0
---		elseif host:find("ext:") and host:find("ext:") == 1 then
---			flag = 0
+		elseif host:match("^ext:[%w_%-][%w_.%-]*%.dat:[%w_%-][%w_.%-]*$") then
+			flag = 0
 		elseif host:find("rule-set:", 1, true) == 1 or host:find("rs:") == 1 then
 			local w = host:sub(host:find(":") + 1, #host)
 			if w:find("local:") == 1 or w:find("remote:") == 1 then
